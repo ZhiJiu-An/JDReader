@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JDReader · 求职工作台</title>
+<link rel="stylesheet" href="/workbench.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="nav">
+    <div class="brand">
+      <div class="seal">JD</div>
+      <div>
+        <b>JDReader</b>
+        <span>求职工作台</span>
+      </div>
+    </div>
+
+    <div class="nav-label">工作台</div>
+    <ul class="nav-list">
+      <li>
+        <button class="nav-item" data-view="fetch" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.1.4l2.4-2.4a5 5 0 0 0-7-7L11 5.5"/><path d="M14 11a5 5 0 0 0-7.1-.4L4.5 13a5 5 0 0 0 7 7l1.5-1.5"/></svg>
+          JD 抓取
+        </button>
+      </li>
+      <li>
+        <button class="nav-item" data-view="history">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8"/><path d="M10 13h4"/></svg>
+          JD 历史
+          <span class="count" id="navJdCount">0</span>
+        </button>
+      </li>
+      <li>
+        <button class="nav-item" data-view="track">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11.5l2.2 2.2L16 8.4"/><path d="M21 11.6V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7"/><path d="M17 21l4-4-4-4"/></svg>
+          信息追踪
+          <span class="count" id="navTrackCount">0</span>
+        </button>
+      </li>
+      <li>
+        <button class="nav-item" data-view="interview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/><path d="M9 14h2M13 14h2M9 17h2"/></svg>
+          面试追踪
+          <span class="count" id="navIvCount">0</span>
+        </button>
+      </li>
+    </ul>
+
+    <div class="nav-foot">
+      数据仅保存在本机<br>
+      JDReader 1.1
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="page-title">
+        <h1 id="pageTitle">JD 抓取</h1>
+        <p id="pageSub">粘贴链接，取出岗位的完整描述</p>
+      </div>
+      <button class="status" id="status" title="点击重新检测 Chrome 连接">
+        <i class="dot"></i><span id="statusText">检测中…</span>
+      </button>
+    </header>
+
+    <div class="views">
+      <section class="view active" id="view-fetch">
+        <div class="wrap">
+          <div class="card compose">
+            <label for="urlInput">岗位链接</label>
+            <textarea id="urlInput" spellcheck="false" placeholder="粘贴 BOSS 直聘岗位链接，多个链接可每行一个"></textarea>
+            <div class="compose-row">
+              <div class="hint"><kbd>Enter</kbd> 采集 · <kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</div>
+              <button class="btn primary" id="fetchBtn">采集 JD</button>
+            </div>
+            <div class="error hidden" id="fetchError"></div>
+          </div>
+          <div id="fetchResult"></div>
+        </div>
+      </section>
+
+      <section class="view" id="view-history">
+        <div class="wrap">
+          <div class="history">
+            <div class="card flush list-card">
+              <div class="list-tools">
+                <input id="jdSearch" placeholder="搜索公司 / 职位 / 关键词" aria-label="搜索 JD">
+                <span class="num" id="jdListNum">0 条</span>
+              </div>
+              <ul class="jd-list" id="jdList"></ul>
+            </div>
+            <div id="jdDetail"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-track">
+        <div class="wrap">
+          <div class="stat-row">
+            <div class="stat alert"><em>送达未看</em><b id="statDelivery">-</b></div>
+            <div class="stat"><em>已读未回</em><b id="statRead">-</b></div>
+            <div class="stat alert"><em>待跟进</em><b id="statFollow">-</b></div>
+            <div class="stat good"><em>今日活跃</em><b id="statToday">-</b></div>
+            <div class="stat"><em>会话总数</em><b id="statTotal">-</b></div>
+          </div>
+
+          <div class="card syncbar">
+            <div class="sync-meta">
+              <strong>上次同步</strong><span id="lastSync">尚未同步</span>
+              <span class="auto-state" id="autoState"></span>
+            </div>
+            <div class="sync-actions">
+              <label class="auto-controls"><input type="checkbox" id="autoSync"> 自动同步</label>
+              <select id="autoInterval" aria-label="自动同步间隔">
+                <option value="5">每 5 分钟</option>
+                <option value="10">每 10 分钟</option>
+                <option value="15">每 15 分钟</option>
+                <option value="30">每 30 分钟</option>
+                <option value="60">每 60 分钟</option>
+              </select>
+              <button class="btn ghost" id="autoPause">暂停 1 小时</button>
+              <button class="btn ghost" id="syncQuick">增量同步</button>
+              <button class="btn primary" id="syncFull">全量同步</button>
+              <button class="btn ghost" id="exportBtn">导出 Excel</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="track-head">
+              <div class="tabs" id="trackTabs">
+                <button class="tab on" data-filter="follow">待跟进 <span class="n" id="tabFollow">0</span></button>
+                <button class="tab" data-filter="delivery">送达未看 <span class="n" id="tabDelivery">0</span></button>
+                <button class="tab" data-filter="read">已读未回 <span class="n" id="tabRead">0</span></button>
+                <button class="tab" data-filter="replied">已回复 <span class="n" id="tabReplied">0</span></button>
+              </div>
+              <div class="track-foot" id="trackFoot">按逾期天数从多到少</div>
+            </div>
+
+            <div class="filterbar">
+              <label for="sortSel">排序</label>
+              <select id="sortSel">
+                <option value="days">逾期天数从多到少</option>
+                <option value="new">最近消息优先</option>
+                <option value="old">最久未跟进优先</option>
+                <option value="company">按公司名称</option>
+              </select>
+              <label for="dateSel">日期</label>
+              <select id="dateSel">
+                <option value="all">全部日期</option>
+                <option value="today">今天</option>
+                <option value="3d">近 3 天</option>
+                <option value="7d">近 7 天</option>
+                <option value="older">7 天以前</option>
+              </select>
+              <label for="daysSel">已过</label>
+              <select id="daysSel">
+                <option value="all">全部天数</option>
+                <option value="0">今天</option>
+                <option value="1">1 天</option>
+                <option value="2">2 天</option>
+                <option value="3">3 天以上</option>
+              </select>
+              <span class="spacer"></span>
+              <button class="reset" id="filterReset">重置筛选</button>
+            </div>
+
+            <div class="table-scroll">
+              <table class="track">
+                <thead>
+                  <tr>
+                    <th style="width:92px">状态</th>
+                    <th style="width:150px">HR / 公司</th>
+                    <th>职位</th>
+                    <th>最后消息</th>
+                    <th style="width:66px">日期</th>
+                    <th style="width:78px">已过</th>
+                    <th style="width:112px">档案</th>
+                  </tr>
+                </thead>
+                <tbody id="trackBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card syncbar">
+            <div class="sync-meta">
+              <strong>最近面试</strong><span id="nextIv">暂无待面试安排</span>
+            </div>
+            <div class="sync-actions">
+              <button class="btn ghost" data-goto="interview">查看面试追踪</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="view" id="view-interview">
+        <div class="wrap iv-page">
+          <div class="card iv-summary">
+            <div>待面试<b id="ivStatWait">0</b></div>
+            <div class="soon">7 天内<b id="ivStatSoon">0</b></div>
+            <div>已结束<b id="ivStatDone">0</b></div>
+            <div>全部记录<b id="ivStatAll">0</b></div>
+            <button class="btn primary" id="ivNew">新增面试</button>
+          </div>
+
+          <div class="card flush">
+            <div class="iv-table-wrap">
+              <table class="iv-table">
+                <thead>
+                  <tr>
+                    <th style="width:170px">公司 / 岗位</th>
+                    <th style="width:72px">轮次</th>
+                    <th style="width:118px">时间</th>
+                    <th style="width:96px">状态</th>
+                    <th>备注</th>
+                    <th style="width:86px">倒计时</th>
+                    <th style="width:72px; text-align:right">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="ivTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<dialog class="modal" id="ivModal" aria-labelledby="ivModalTitle">
+  <div class="modal-body">
+    <div class="modal-head">
+      <h3 id="ivModalTitle">新增面试</h3>
+      <button class="modal-close" id="ivClose" aria-label="关闭">×</button>
+    </div>
+    <div class="iv-grid">
+      <input id="ivCompany" placeholder="公司（必填）" aria-label="公司">
+      <input id="ivTitle" placeholder="岗位" aria-label="岗位">
+      <input id="ivRound" placeholder="轮次，如 一面 / 二面 / HR 面" aria-label="轮次">
+      <input id="ivDate" placeholder="日期，如 2026-11-27" aria-label="面试日期">
+      <input id="ivTime" placeholder="时间，如 15:00" aria-label="面试时间">
+      <select id="ivStatus" aria-label="状态">
+        <option value="待确认">待确认</option>
+        <option value="已面">已面</option>
+        <option value="已挂">已挂</option>
+      </select>
+      <textarea id="ivNote" placeholder="备注：线上/线下、面试官、准备事项" aria-label="备注"></textarea>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" id="ivCancel">取消</button>
+      <button class="btn primary" id="ivSave">添加面试</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog class="modal modal-confirm" id="ivConfirm" aria-labelledby="ivConfirmTitle">
+  <div class="modal-body">
+    <div class="modal-head">
+      <h3 id="ivConfirmTitle">删除这条面试？</h3>
+    </div>
+    <p class="confirm-text" id="ivConfirmText"></p>
+    <div class="modal-foot">
+      <button class="btn ghost" id="ivConfirmCancel">取消</button>
+      <button class="btn danger" id="ivConfirmDelete">删除</button>
+    </div>
+  </div>
+</dialog>
+
+<div class="toast" id="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>

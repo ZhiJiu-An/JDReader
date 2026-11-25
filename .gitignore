@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# 本地运行数据（包含真实求职信息，不进入版本库）
+data/
+.chrome-profile/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# 日志与临时文件
+*.log

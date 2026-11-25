@@ -293,7 +293,7 @@ def _days_since(date_text: str) -> int:
     return max(0, int((today - stamp) // 86400))
 
 
-def dashboard(read_days: int = 1, alert_days: int = 3, applied_days: int = 7) -> dict[str, Any]:
+def dashboard(read_days: int = 1, alert_days: int = 3, applied_days: int = 3) -> dict[str, Any]:
     conn = connect()
     try:
         counts: dict[str, int] = {}

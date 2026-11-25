@@ -94,9 +94,12 @@ def status_label(status: str, status_text: str = "") -> str:
     return STATUS_LABEL.get(status, status_text or "")
 
 
-def _scroll_collect(browser, session_id: str, collect_js: str, status_override: str | None = None,
+def _scroll_collect(browser, session_id: str, collect_js: str, status_override=None,
                     screens: int = FULL_SCREENS, pause: float = 1.2) -> dict[str, dict[str, Any]]:
-    """滚屏 + COLLECT，返回 key → row。status_override 不为 None 时强制覆盖 status 字段。"""
+    """滚屏 + COLLECT，返回 key → row。
+
+    status_override 可以是字符串（强制覆盖）或 callable(dom_status) -> status。
+    """
     rows: dict[str, dict[str, Any]] = {}
     prev_scroll = ""
     no_new_streak = 0
@@ -111,7 +114,12 @@ def _scroll_collect(browser, session_id: str, collect_js: str, status_override: 
                 continue
             key = conversation_key(raw)
             dom_status = raw.get("status", "")
-            status = status_override if status_override is not None else dom_status
+            if callable(status_override):
+                status = status_override(dom_status)
+            elif status_override is not None:
+                status = status_override
+            else:
+                status = dom_status
             rows[key] = {
                 "key": key,
                 "name": raw.get("name", ""),
@@ -168,9 +176,12 @@ def sync(service, full: bool = False, pause: float = 1.2) -> dict[str, Any]:
                 state = browser.evaluate(session, WAIT_APPLIED_JS) or {}
                 if state.get("ok"):
                     break
-            applied_rows = _scroll_collect(browser, session, COLLECT_APPLIED_JS,
-                                           status_override="status-applied",
-                                           screens=FULL_SCREENS, pause=pause)
+            applied_rows = _scroll_collect(
+                browser, session, COLLECT_APPLIED_JS,
+                # 投过简历但 HR 已经回复的，保留"已回复"，避免从「已回复」里消失。
+                status_override=lambda dom_status: "" if dom_status == "" else "status-applied",
+                screens=FULL_SCREENS, pause=pause,
+            )
             rows.update(applied_rows)
     finally:
         browser.close_tab(target)

@@ -402,6 +402,7 @@ function renderTrackStats() {
   const dash = state.dashboard || {};
   $('statDelivery').textContent = dash.delivery ?? 0;
   $('statRead').textContent = dash.read ?? 0;
+  $('statApplied').textContent = dash.applied ?? 0;
   $('statFollow').textContent = state.followups.length;
   $('statToday').textContent = dash.today_active ?? 0;
   $('statTotal').textContent = dash.total ?? 0;
@@ -411,6 +412,7 @@ function renderTabs() {
   const dash = state.dashboard || {};
   $('tabFollow').textContent = state.followups.length;
   $('tabDelivery').textContent = dash.delivery || 0;
+  $('tabApplied').textContent = dash.applied || 0;
   $('tabRead').textContent = dash.read || 0;
   $('tabReplied').textContent = dash.replied || 0;
   document.querySelectorAll('#trackTabs .tab').forEach((tab) => {
@@ -423,14 +425,18 @@ function trackSourceRows() {
   return state.conversations
     .filter((row) => {
       const status = row.status || '';
-      if (state.tab === 'replied') return status !== 'status-delivery' && status !== 'status-read';
+      if (state.tab === 'replied') {
+        return status !== 'status-delivery' && status !== 'status-read' && status !== 'status-applied';
+      }
+      if (state.tab === 'applied') return status === 'status-applied';
       return status === (state.tab === 'delivery' ? 'status-delivery' : 'status-read');
     })
     .map((row) => ({
       key: row.key, name: row.name, company: row.company, title: row.title,
       status: row.status || '',
       status_text: row.status_text || (row.status === 'status-read' ? '已读未回'
-        : row.status === 'status-delivery' ? '送达未看' : '已回复'),
+        : row.status === 'status-delivery' ? '送达未看'
+        : row.status === 'status-applied' ? '已投递' : '已回复'),
       last_msg: row.last_msg, last_time: row.last_time,
       days: daysSince(row.last_time), urgency: '',
     }));
@@ -480,7 +486,8 @@ function renderTrackTable() {
   }
   tbody.innerHTML = rows.map((row) => {
     const kind = row.status === 'status-read' ? 'read'
-      : row.status === 'status-delivery' ? 'delivery' : 'replied';
+      : row.status === 'status-delivery' ? 'delivery'
+      : row.status === 'status-applied' ? 'applied' : 'replied';
     const daysClass = row.days >= 3 ? 'hot' : row.days >= 1 ? 'warm' : 'calm';
     return `<tr>
       <td><span class="pill ${kind}">${esc(row.status_text)}</span></td>

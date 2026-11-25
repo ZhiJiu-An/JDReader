@@ -32,3 +32,5 @@ CHAT_NAME = ".name-text"
 CHAT_NAME_BOX = ".name-box"
 CHAT_STATUS = ".message-status"
 CHAT_LAST_MSG = ".last-msg-text"
+# li 上所有带「徽章/标签」语义 class 的子元素（宽松匹配，归类在 Python 侧做）
+CHAT_MARK_ELEMENTS = ".user-list ul li [class*='badge'], .user-list ul li [class*='tag'], .user-list ul li [class*='mark'], .user-list ul li [class*='flag'], .user-list ul li [class*='label'], .user-list ul li [class*='dot'], .user-list ul li [class*='status'], .user-list ul li [class*='icon']"

@@ -9,7 +9,7 @@ from typing import Any
 
 from . import paths
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 STAGES = ("已投递", "沟通中", "面试中", "已发 Offer", "已关闭")
 
@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS conversations(
     name TEXT, company TEXT, title TEXT,
     status TEXT, status_text TEXT,
     last_msg TEXT, time_text TEXT, last_time TEXT,
-    first_seen TEXT, last_seen TEXT
+    first_seen TEXT, last_seen TEXT,
+    extras TEXT
 );
 CREATE TABLE IF NOT EXISTS interviews(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,7 +71,18 @@ CREATE TABLE IF NOT EXISTS notifications(
     created_at TEXT, shown INTEGER DEFAULT 0
 );
 """,
+    4: """
+    SELECT 1;  -- 幂等占位：extras 已在 CREATE TABLE 里，旧库升级时 _migrate 会补
+    """,
 }
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    """列不存在才加。SQLite ALTER TABLE ADD COLUMN 不能重复执行。"""
+    info = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    existing = {row["name"] for row in info}
+    if column not in existing:
+        conn.executescript(f"ALTER TABLE {table} ADD COLUMN {ddl}")
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -81,6 +93,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
         script = MIGRATIONS.get(target)
         if script:
             conn.executescript(script)
+    # v4 幂等补丁：无论 CREATE TABLE 是否已含 extras，都确保列存在
+    if SCHEMA_VERSION >= 4:
+        _ensure_column(conn, "conversations", "extras", "extras TEXT")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
 
@@ -135,16 +150,18 @@ def upsert_conversations(rows: list[dict[str, Any]]) -> int:
                 new_count += 1
             conn.execute(
                 """INSERT INTO conversations(key,name,company,title,status,status_text,last_msg,
-                                             time_text,last_time,first_seen,last_seen)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                                             time_text,last_time,first_seen,last_seen,extras)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(key) DO UPDATE SET
                      status=excluded.status, status_text=excluded.status_text,
                      last_msg=excluded.last_msg, time_text=excluded.time_text,
-                     last_time=excluded.last_time, last_seen=excluded.last_seen""",
+                     last_time=excluded.last_time, last_seen=excluded.last_seen,
+                     extras=COALESCE(excluded.extras, conversations.extras)""",
                 (
                     key, row["name"], row["company"], row["title"],
                     row["status"], row["status_text"], row["last_msg"],
                     row["time_text"], row["last_time"], stamp, stamp,
+                    row.get("extras"),
                 ),
             )
         conn.execute(
@@ -276,7 +293,7 @@ def _days_since(date_text: str) -> int:
     return max(0, int((today - stamp) // 86400))
 
 
-def dashboard(read_days: int = 1, alert_days: int = 3) -> dict[str, Any]:
+def dashboard(read_days: int = 1, alert_days: int = 3, applied_days: int = 7) -> dict[str, Any]:
     conn = connect()
     try:
         counts: dict[str, int] = {}
@@ -295,16 +312,27 @@ def dashboard(read_days: int = 1, alert_days: int = 3) -> dict[str, Any]:
         for row in conn.execute("SELECT * FROM conversations"):
             status = row["status"] or "replied"
             days = _days_since(row["last_time"] or "")
+            label_map = {
+                "status-read": "已读未回",
+                "status-delivery": "送达未读",
+                "status-applied": "已投递无回复",
+                "status-interview": "有面试",
+                "": "已回复",
+            }
+            status_text = label_map.get(status, row["status_text"] or status)
             if status == "status-read" and days >= read_days:
                 urgency = "alert" if days >= alert_days else "warn"
             elif status == "status-delivery" and days >= alert_days:
                 urgency = "alert"
+            elif status == "status-applied" and days >= applied_days:
+                # 已投递太久没动静，给一个温和告警（alert_days 触发 alert）
+                urgency = "alert" if days >= alert_days else "warn"
             else:
                 continue
             followups.append({
                 "key": row["key"], "name": row["name"], "company": row["company"],
                 "title": row["title"], "status": status,
-                "status_text": "已读未回" if status == "status-read" else "送达未读",
+                "status_text": status_text,
                 "last_msg": row["last_msg"], "last_time": row["last_time"],
                 "days": days, "urgency": urgency,
             })
@@ -315,6 +343,8 @@ def dashboard(read_days: int = 1, alert_days: int = 3) -> dict[str, Any]:
             "total": total,
             "delivery": counts.get("status-delivery", 0),
             "read": counts.get("status-read", 0),
+            "applied": counts.get("status-applied", 0),
+            "interview": counts.get("status-interview", 0),
             "replied": counts.get("replied", 0),
             "today_active": today_active,
             "followups": followups,

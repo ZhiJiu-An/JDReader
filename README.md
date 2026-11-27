@@ -1,10 +1,17 @@
 # JDReader
 
+[![Release](https://img.shields.io/github/v/release/ZhiJiu-An/JDReader)](https://github.com/ZhiJiu-An/JDReader/releases)
+[![License](https://img.shields.io/github/license/ZhiJiu-An/JDReader)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.9%2B-blue)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)]()
+
 把 BOSS 直聘上的岗位 JD、HR 会话状态和面试安排收拢到一个本地工作台：粘贴链接即可归档 JD，一键同步会话找出该跟进的人，面试安排与结果有据可查。所有数据只存在本机。
 
 ## 状态
 
 本地可用的 MVP：JD 采集、会话同步、跟进阈值配置、批量已跟进、JD 公司 / 城市 / 薪资筛选均已实现。仅使用 Python 标准库，无第三方依赖；服务只监听 `127.0.0.1`，数据不出本机。
+
+版本变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 功能
 

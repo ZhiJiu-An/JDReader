@@ -14,7 +14,9 @@ data/
 *.db-shm
 *.sqlite
 *.sqlite3
+*.sqlite-*
 *.csv
+*.xlsx
 
 # 密钥与凭据
 .env
@@ -43,3 +45,4 @@ openspec/
 # 内部资料（仅本地保留，不公开）
 PRD.md
 prototypes/
+.trae/

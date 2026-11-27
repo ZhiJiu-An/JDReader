@@ -567,3 +567,41 @@ table.iv-table tbody tr:hover td { background: var(--paper-2); }
   animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- 跟进阈值 / 批量标记 / JD 筛选 ---------- */
+.threshold-controls label {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; color: var(--muted);
+}
+.threshold-controls input[type="number"] {
+  width: 56px; height: 29px; border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--paper-2); color: var(--ink-2); font-size: 12px; padding: 0 6px; outline: none;
+}
+.threshold-controls input[type="number"]:focus { border-color: var(--brass); }
+.threshold-hint { color: var(--faint); margin-left: 8px; }
+
+.bulkbar { display: flex; align-items: center; gap: 8px; padding: 9px 0 0; }
+.bulkbar .spacer { flex: 1; }
+.bulkbar #selCount { font-size: 11.5px; color: var(--muted); }
+.bulkbar .btn { height: 28px; padding: 0 10px; font-size: 11.5px; }
+
+.pill.followed { color: var(--moss); border-color: rgba(76, 107, 84, .35); background: rgba(76, 107, 84, .06); margin-left: 5px; }
+table.track th.check, table.track td.check { padding-right: 0; }
+table.track input[type="checkbox"] { accent-color: var(--brass); cursor: pointer; }
+
+.list-filters {
+  display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  padding: 0 14px 12px; border-bottom: 1px solid var(--line);
+}
+.list-filters select {
+  flex: 1 1 96px; min-width: 0; height: 28px;
+  border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--paper-2); color: var(--ink-2);
+  font-size: 11.5px; padding: 0 6px; outline: none; cursor: pointer;
+}
+.list-filters select:focus { border-color: var(--brass); }
+.list-filters .reset {
+  border: 0; background: none; color: var(--muted); font-size: 11.5px;
+  padding: 4px 6px; border-radius: 4px;
+}
+.list-filters .reset:hover { color: var(--brass-dark); background: var(--paper-2); }

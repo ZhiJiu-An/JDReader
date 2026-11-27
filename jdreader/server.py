@@ -26,6 +26,25 @@ _service = JdService()
 _sync_lock = threading.Lock()
 
 
+def _dashboard() -> dict[str, Any]:
+    """读出看板数据，跟进阈值取自本地设置。"""
+    from .db import dashboard as build_dashboard, get_settings
+
+    settings = get_settings()
+
+    def number(key: str, default: int) -> int:
+        try:
+            return int(settings.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    return build_dashboard(
+        read_days=number("read_days", 1),
+        alert_days=number("alert_days", 3),
+        applied_days=number("applied_days", 3),
+    )
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "JDReader/1.0"
 
@@ -67,9 +86,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/dashboard":
             try:
-                from .db import dashboard as build_dashboard
-
-                self._json(200, {"ok": True, **build_dashboard()})
+                self._json(200, {"ok": True, **_dashboard()})
             except Exception as exc:
                 self._json(500, {"ok": False, "error": f"读取看板失败：{exc}"})
             return
@@ -117,13 +134,28 @@ class Handler(BaseHTTPRequestHandler):
 
                 query = parse_qs(urlsplit(self.path).query)
                 keyword = (query.get("q") or [""])[0]
+                company = (query.get("company") or [""])[0]
+                city = (query.get("city") or [""])[0]
+                salary = (query.get("salary") or [""])[0]
                 try:
                     limit = max(1, min(1000, int((query.get("limit") or ["200"])[0])))
                 except ValueError:
                     limit = 200
-                self._json(200, {"ok": True, "items": list_jds(keyword, limit), "total": count_jds()})
+                self._json(200, {
+                    "ok": True,
+                    "items": list_jds(keyword, limit, company, city, salary),
+                    "total": count_jds(),
+                })
             except Exception as exc:
                 self._json(500, {"ok": False, "error": f"读取 JD 库失败：{exc}"})
+            return
+        if path == "/api/jds/facets":
+            try:
+                from .db import jd_facets
+
+                self._json(200, {"ok": True, **jd_facets()})
+            except Exception as exc:
+                self._json(500, {"ok": False, "error": f"读取筛选项失败：{exc}"})
             return
         if path.startswith("/api/jds/"):
             job_id = unquote(path[len("/api/jds/"):])
@@ -141,10 +173,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/export.xlsx":
             try:
-                from .db import dashboard as build_dashboard
                 from .xlsx import build_xlsx
 
-                data = build_dashboard()
+                data = _dashboard()
                 rows: list[list[str]] = [["类型", "状态", "姓名/公司", "职位/轮次", "消息/备注", "日期", "跟进天数"]]
                 for item in data["followups"]:
                     rows.append(["待跟进", item["status_text"], f'{item["name"]}/{item["company"]}',
@@ -173,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
         routes = {"/api/fetch", "/api/sync", "/api/interviews", "/api/interviews/update",
                   "/api/interviews/delete", "/api/jds/delete", "/api/applications",
                   "/api/applications/update", "/api/applications/delete", "/api/settings",
-                  "/api/notifications/ack"}
+                  "/api/notifications/ack", "/api/followups"}
         if path not in routes:
             self._json(404, {"ok": False, "error": "not found"})
             return
@@ -230,9 +261,26 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             from .db import save_settings
 
-            allowed = {key: payload[key] for key in ("auto_sync", "auto_interval", "auto_paused_until")
-                       if key in payload}
-            self._json(200, {"ok": True, "settings": save_settings(allowed)})
+            allowed = {key: payload[key] for key in
+                       ("auto_sync", "auto_interval", "auto_paused_until",
+                        "read_days", "alert_days", "applied_days") if key in payload}
+            try:
+                settings = save_settings(allowed)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": str(exc)})
+                return
+            self._json(200, {"ok": True, "settings": settings})
+            return
+
+        if path == "/api/followups":
+            from .db import mark_followups
+
+            keys = payload.get("keys")
+            if not isinstance(keys, list) or not any(str(key).strip() for key in keys):
+                self._json(400, {"ok": False, "error": "请先选择会话"})
+                return
+            followed = bool(payload.get("followed", True))
+            self._json(200, {"ok": True, "updated": mark_followups(keys, followed)})
             return
 
         if path == "/api/notifications/ack":

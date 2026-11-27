@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from typing import Any
 
 from . import paths
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 STAGES = ("已投递", "沟通中", "面试中", "已发 Offer", "已关闭")
+
+# 三个跟进阈值：只允许 1–60 的整数。
+THRESHOLD_SETTINGS = ("read_days", "alert_days", "applied_days")
 
 DEFAULT_SETTINGS = {
     "auto_sync": "0",
@@ -20,6 +24,9 @@ DEFAULT_SETTINGS = {
     "last_auto_at": "0",
     "auto_failures": "0",
     "auto_error": "",
+    "read_days": "1",
+    "alert_days": "3",
+    "applied_days": "3",
 }
 
 SCHEMA = """
@@ -29,7 +36,7 @@ CREATE TABLE IF NOT EXISTS conversations(
     status TEXT, status_text TEXT,
     last_msg TEXT, time_text TEXT, last_time TEXT,
     first_seen TEXT, last_seen TEXT,
-    extras TEXT
+    extras TEXT, followed_up_at TEXT
 );
 CREATE TABLE IF NOT EXISTS interviews(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,7 +47,7 @@ CREATE TABLE IF NOT EXISTS interviews(
 CREATE TABLE IF NOT EXISTS jds(
     job_id TEXT PRIMARY KEY,
     title TEXT, company TEXT, salary TEXT,
-    payload TEXT, fetched_at TEXT
+    city TEXT, payload TEXT, fetched_at TEXT
 );
 CREATE TABLE IF NOT EXISTS sync_log(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -74,6 +81,9 @@ CREATE TABLE IF NOT EXISTS notifications(
     4: """
     SELECT 1;  -- 幂等占位：extras 已在 CREATE TABLE 里，旧库升级时 _migrate 会补
     """,
+    5: """
+    SELECT 1;  -- 幂等占位：followed_up_at / jds.city 由 _migrate 用 _ensure_column 补
+    """,
 }
 
 
@@ -96,6 +106,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # v4 幂等补丁：无论 CREATE TABLE 是否已含 extras，都确保列存在
     if SCHEMA_VERSION >= 4:
         _ensure_column(conn, "conversations", "extras", "extras TEXT")
+    # v5：会话「已跟进」标记与 JD 城市列；旧库靠 ALTER 补，全新库已在 CREATE TABLE 里
+    if SCHEMA_VERSION >= 5:
+        _ensure_column(conn, "conversations", "followed_up_at", "followed_up_at TEXT")
+        _ensure_column(conn, "jds", "city", "city TEXT")
+        _backfill_jd_city(conn)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jds_city ON jds(city)")
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
 
@@ -178,13 +194,14 @@ def save_jd(job: dict[str, Any]) -> None:
     conn = connect()
     try:
         conn.execute(
-            """INSERT INTO jds(job_id,title,company,salary,payload,fetched_at) VALUES(?,?,?,?,?,?)
+            """INSERT INTO jds(job_id,title,company,salary,city,payload,fetched_at) VALUES(?,?,?,?,?,?,?)
                ON CONFLICT(job_id) DO UPDATE SET
                  title=excluded.title, company=excluded.company, salary=excluded.salary,
-                 payload=excluded.payload, fetched_at=excluded.fetched_at""",
+                 city=excluded.city, payload=excluded.payload, fetched_at=excluded.fetched_at""",
             (
                 job.get("job_id") or job.get("url", ""),
                 job.get("title", ""), job.get("company", ""), job.get("salary", ""),
+                job.get("city", ""),
                 json.dumps(job, ensure_ascii=False), job.get("fetched_at") or now(),
             ),
         )
@@ -201,32 +218,110 @@ def _payload_of(raw: Any) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def list_jds(keyword: str = "", limit: int = 200) -> list[dict[str, Any]]:
-    """JD 历史列表，按采集时间倒序。"""
+def _backfill_jd_city(conn: sqlite3.Connection) -> None:
+    """把旧库里只存在于 payload 的城市写回 city 列；单条 JSON 损坏时跳过。"""
+    rows = conn.execute(
+        "SELECT job_id, payload FROM jds WHERE (city IS NULL OR city = '')"
+        " AND payload IS NOT NULL AND payload != ''"
+    ).fetchall()
+    for row in rows:
+        city = _payload_of(row["payload"]).get("city")
+        if isinstance(city, str) and city.strip():
+            conn.execute("UPDATE jds SET city = ? WHERE job_id = ?", (city.strip(), row["job_id"]))
+
+
+SALARY_BUCKET_LABELS = {
+    "lt10": "10K 以下",
+    "10to20": "10-20K",
+    "20to30": "20-30K",
+    "gte30": "30K 以上",
+    "negotiable": "面议",
+}
+
+
+def salary_bucket(salary: str) -> str:
+    """按薪资文本里的第一个数字（下限）归类到预设区间。"""
+    text = (salary or "").strip()
+    if not text:
+        return "negotiable"
+    match = re.search(r"\d+(?:\.\d+)?", text)
+    if not match:
+        return "negotiable"
+    value = float(match.group(0))
+    if value < 10:
+        return "lt10"
+    if value < 20:
+        return "10to20"
+    if value < 30:
+        return "20to30"
+    return "gte30"
+
+
+# list_jds 的形参也叫 salary_bucket，这里留个别名避免同名遮蔽。
+_bucket_of = salary_bucket
+
+
+def list_jds(keyword: str = "", limit: int = 200, company: str = "", city: str = "",
+             salary_bucket: str = "") -> list[dict[str, Any]]:
+    """JD 历史列表，按采集时间倒序；关键词与公司/城市/薪资区间可叠加。"""
     conn = connect()
     try:
-        sql = "SELECT job_id,title,company,salary,payload,fetched_at FROM jds"
+        sql = "SELECT job_id,title,company,salary,city,payload,fetched_at FROM jds"
+        clauses: list[str] = []
         args: list[Any] = []
         keyword = (keyword or "").strip()
         if keyword:
             like = f"%{keyword}%"
-            sql += " WHERE title LIKE ? OR company LIKE ? OR payload LIKE ?"
+            clauses.append("(title LIKE ? OR company LIKE ? OR payload LIKE ?)")
             args.extend([like, like, like])
-        sql += " ORDER BY fetched_at DESC, rowid DESC LIMIT ?"
-        args.append(max(1, int(limit)))
+        company = (company or "").strip()
+        if company:
+            clauses.append("company = ?")
+            args.append(company)
+        city = (city or "").strip()
+        if city:
+            clauses.append("city = ?")
+            args.append(city)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY fetched_at DESC, rowid DESC"
+        wanted_bucket = (salary_bucket or "").strip()
+        cap = max(1, int(limit))
         items = []
         for row in conn.execute(sql, args):
             job = _payload_of(row["payload"])
+            title = row["title"] or job.get("title", "")
+            company_name = row["company"] or job.get("company", "")
+            pay = row["salary"] or job.get("salary", "")
+            if wanted_bucket and _bucket_of(pay) != wanted_bucket:
+                continue
             items.append({
                 "job_id": row["job_id"],
-                "title": row["title"] or job.get("title", ""),
-                "company": row["company"] or job.get("company", ""),
-                "salary": row["salary"] or job.get("salary", ""),
-                "city": job.get("city", ""),
+                "title": title,
+                "company": company_name,
+                "salary": pay,
+                "city": row["city"] or job.get("city", ""),
                 "url": job.get("url", ""),
                 "fetched_at": row["fetched_at"],
             })
+            if len(items) >= cap:
+                break
         return items
+    finally:
+        conn.close()
+
+
+def jd_facets() -> dict[str, list[str]]:
+    """JD 库里实际存在的公司名与城市，按出现频次倒序，供前端下拉使用。"""
+    conn = connect()
+    try:
+        companies = [row[0] for row in conn.execute(
+            "SELECT company FROM jds WHERE company IS NOT NULL AND company != ''"
+            " GROUP BY company ORDER BY COUNT(*) DESC, company")]
+        cities = [row[0] for row in conn.execute(
+            "SELECT city FROM jds WHERE city IS NOT NULL AND city != ''"
+            " GROUP BY city ORDER BY COUNT(*) DESC, city")]
+        return {"companies": companies, "cities": cities}
     finally:
         conn.close()
 
@@ -284,6 +379,31 @@ def list_conversations(status: str = "", limit: int = 500) -> list[dict[str, Any
         conn.close()
 
 
+def mark_followups(keys: list[str], followed: bool) -> int:
+    """批量标记/取消标记「已跟进」，返回命中的会话条数。"""
+    clean = [str(key) for key in keys if str(key).strip()]
+    if not clean:
+        return 0
+    conn = connect()
+    try:
+        marks = ",".join("?" * len(clean))
+        if followed:
+            value = time.strftime("%Y-%m-%d")
+            cursor = conn.execute(
+                f"UPDATE conversations SET followed_up_at = ? WHERE key IN ({marks})",
+                [value, *clean],
+            )
+        else:
+            cursor = conn.execute(
+                f"UPDATE conversations SET followed_up_at = NULL WHERE key IN ({marks})",
+                clean,
+            )
+        conn.commit()
+        return cursor.rowcount
+    finally:
+        conn.close()
+
+
 def _days_since(date_text: str) -> int:
     try:
         stamp = time.mktime(time.strptime(date_text, "%Y-%m-%d"))
@@ -311,7 +431,12 @@ def dashboard(read_days: int = 1, alert_days: int = 3, applied_days: int = 3) ->
         followups = []
         for row in conn.execute("SELECT * FROM conversations"):
             status = row["status"] or "replied"
-            days = _days_since(row["last_time"] or "")
+            followed_at = row["followed_up_at"] or ""
+            last_time = row["last_time"] or ""
+            # 已标记且没有更新的消息：跳过；last_time 晚于标记日期说明有 HR 新消息，标记失效
+            if followed_at and (not last_time or last_time <= followed_at):
+                continue
+            days = _days_since(last_time)
             label_map = {
                 "status-read": "已读未回",
                 "status-delivery": "送达未读",
@@ -470,12 +595,25 @@ def get_settings() -> dict[str, str]:
         conn.close()
 
 
+def _valid_threshold(value: Any) -> bool:
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return False
+    return 1 <= number <= 60
+
+
 def save_settings(patch: dict[str, Any]) -> dict[str, str]:
+    # 阈值非法时整批拒绝，避免出现「改了一半」的状态。
+    if any(key in patch and not _valid_threshold(patch[key]) for key in THRESHOLD_SETTINGS):
+        raise ValueError("跟进阈值需为 1–60 之间的整数")
     conn = connect()
     try:
         for key, value in patch.items():
             if key not in DEFAULT_SETTINGS:
                 continue
+            if key in THRESHOLD_SETTINGS:
+                value = str(int(str(value).strip()))
             conn.execute(
                 "INSERT INTO settings(key,value) VALUES(?,?)"
                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value",

@@ -6,8 +6,10 @@ const DONE_STATUS = ['已面', '已面谈', '已面试', '已通过', '已挂'];
 const state = {
   view: 'fetch',
   jds: [], jdKey: null, jdActive: null, jdQuery: '',
+  jdCompany: '', jdCity: '', jdSalary: '',
   conversations: [], followups: [], interviews: [], applications: [],
-  trackRows: [], tab: 'follow', sort: 'days', date: 'all', days: 'all',
+  trackRows: [], trackSelected: new Set(),
+  tab: 'follow', sort: 'days', date: 'all', days: 'all',
   dashboard: null, settings: null, pendingInterview: null,
   busy: false,
 };
@@ -84,7 +86,7 @@ function switchView(name, remember) {
     try { localStorage.setItem(VIEW_KEY, name); } catch (e) {}
     if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
   }
-  if (name === 'history') loadJds();
+  if (name === 'history') { loadJdFacets(); loadJds(); }
   if (name === 'track') loadTrack();
   if (name === 'interview') loadInterviews();
 }
@@ -190,6 +192,7 @@ async function collect(urls) {
       }
     }
     await loadJds();
+    await loadJdFacets();
     if (saved.length) {
       state.jdKey = saved[0].key;
       state.jdActive = saved[0];
@@ -275,9 +278,31 @@ async function copyText(text, label) {
 }
 
 /* ---------------- JD 历史 ---------------- */
+function fillSelect(select, placeholder, values, current) {
+  select.innerHTML = `<option value="">${esc(placeholder)}</option>` + values.map((value) =>
+    `<option value="${esc(value)}">${esc(value)}</option>`).join('');
+  select.value = values.includes(current) ? current : '';
+  return select.value;
+}
+
+async function loadJdFacets() {
+  try {
+    const data = await api('/api/jds/facets');
+    if (!data.ok) return;
+    state.jdCompany = fillSelect($('jdCompany'), '全部公司', data.companies || [], state.jdCompany);
+    state.jdCity = fillSelect($('jdCity'), '全部城市', data.cities || [], state.jdCity);
+  } catch (e) {}
+}
+
 async function loadJds() {
   try {
-    const data = await api('/api/jds' + (state.jdQuery ? '?q=' + encodeURIComponent(state.jdQuery) : ''));
+    const params = new URLSearchParams();
+    if (state.jdQuery) params.set('q', state.jdQuery);
+    if (state.jdCompany) params.set('company', state.jdCompany);
+    if (state.jdCity) params.set('city', state.jdCity);
+    if (state.jdSalary) params.set('salary', state.jdSalary);
+    const query = params.toString();
+    const data = await api('/api/jds' + (query ? '?' + query : ''));
     if (!data.ok) throw new Error(data.error || '读取 JD 历史失败');
     state.jds = data.items || [];
     $('navJdCount').textContent = data.total || 0;
@@ -289,7 +314,7 @@ async function loadJds() {
     if (state.view === 'history') {
       if (!state.jdKey && state.jds.length) await openJd(state.jds[0].job_id);
       else if (!state.jds.length) {
-        $('jdDetail').innerHTML = '<div class="card detail-empty">换个关键词试试</div>';
+        $('jdDetail').innerHTML = '<div class="card detail-empty">没有匹配的记录，试试精简筛选条件</div>';
       }
     }
   } catch (err) {
@@ -301,7 +326,7 @@ function renderHistory() {
   const list = $('jdList');
   $('jdListNum').textContent = `${state.jds.length} 条`;
   if (!state.jds.length) {
-    list.innerHTML = '<li class="detail-empty" style="min-height:160px">没有匹配的记录</li>';
+    list.innerHTML = '<li class="detail-empty" style="min-height:160px">没有匹配的记录，试试重置筛选</li>';
     return;
   }
   list.innerHTML = state.jds.map((item) => `
@@ -369,6 +394,13 @@ function daysSince(dateText) {
   return Math.max(0, Math.round((today - then) / 86400000));
 }
 
+function isFollowed(row) {
+  const at = row.followed_up_at || '';
+  if (!at) return false;
+  const last = row.last_time || '';
+  return !last || last <= at;
+}
+
 async function loadTrack() {
   try {
     const [dash, conv, apps] = await Promise.all([
@@ -421,7 +453,7 @@ function renderTabs() {
 }
 
 function trackSourceRows() {
-  if (state.tab === 'follow') return state.followups.slice();
+  if (state.tab === 'follow') return state.followups.map((row) => ({ ...row, followed: false }));
   return state.conversations
     .filter((row) => {
       const status = row.status || '';
@@ -439,6 +471,7 @@ function trackSourceRows() {
         : row.status === 'status-applied' ? '已投递' : '已回复'),
       last_msg: row.last_msg, last_time: row.last_time,
       days: daysSince(row.last_time), urgency: '',
+      followed: isFollowed(row),
     }));
 }
 
@@ -475,13 +508,27 @@ function dossierCell(row) {
   return `<button class="app-new" data-app-new="${esc(row.key)}">建档</button>`;
 }
 
+function updateSelectionBar() {
+  const visible = new Set(state.trackRows.map((row) => row.key));
+  [...state.trackSelected].forEach((key) => { if (!visible.has(key)) state.trackSelected.delete(key); });
+  const count = state.trackSelected.size;
+  $('selCount').textContent = `已选 ${count} 条`;
+  const all = $('trackSelectAll');
+  if (all) {
+    const checked = state.trackRows.filter((row) => state.trackSelected.has(row.key)).length;
+    all.checked = state.trackRows.length > 0 && checked === state.trackRows.length;
+    all.indeterminate = checked > 0 && checked < state.trackRows.length;
+  }
+}
+
 function renderTrackTable() {
   const rows = sortRows(applyFilters(trackSourceRows()));
   state.trackRows = rows;
   const tbody = $('trackBody');
   $('trackFoot').textContent = `${rows.length} 条 · ${$('sortSel').selectedOptions[0] ? $('sortSel').selectedOptions[0].textContent : ''}`;
   if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" style="padding:30px 10px;text-align:center;color:var(--faint)">当前筛选没有记录</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" style="padding:30px 10px;text-align:center;color:var(--faint)">当前筛选没有记录</td></tr>';
+    updateSelectionBar();
     return;
   }
   tbody.innerHTML = rows.map((row) => {
@@ -490,7 +537,8 @@ function renderTrackTable() {
       : row.status === 'status-applied' ? 'applied' : 'replied';
     const daysClass = row.days >= 3 ? 'hot' : row.days >= 1 ? 'warm' : 'calm';
     return `<tr>
-      <td><span class="pill ${kind}">${esc(row.status_text)}</span></td>
+      <td class="check"><input type="checkbox" class="row-check" data-key="${esc(row.key)}"${state.trackSelected.has(row.key) ? ' checked' : ''} aria-label="选择会话"></td>
+      <td><span class="pill ${kind}">${esc(row.status_text)}</span>${row.followed ? '<span class="pill followed">已跟进</span>' : ''}</td>
       <td class="who"><b>${esc(row.name || '')}</b><small>${esc(row.company || '')}</small></td>
       <td>${esc(row.title || '')}</td>
       <td class="msg">${esc(row.last_msg || '')}</td>
@@ -499,6 +547,21 @@ function renderTrackTable() {
       <td>${dossierCell(row)}</td>
     </tr>`;
   }).join('');
+  updateSelectionBar();
+}
+
+async function markSelected(followed) {
+  if (!state.trackSelected.size) { toast('请先勾选会话'); return; }
+  const keys = [...state.trackSelected];
+  try {
+    const data = await postJSON('/api/followups', { keys, followed });
+    if (!data.ok) { toast(data.error || '操作失败'); return; }
+    state.trackSelected.clear();
+    toast(followed ? `已标记 ${data.updated} 条为已跟进` : `已取消 ${data.updated} 条标记`);
+    await loadTrack();
+  } catch (err) {
+    toast(err.message || '操作失败');
+  }
 }
 
 function parseWhen(text) {
@@ -668,6 +731,9 @@ async function loadSettings() {
     $('autoSync').checked = data.settings.auto_sync === '1';
     const interval = String(data.settings.auto_interval || '15');
     $('autoInterval').value = ['5', '10', '15', '30', '60'].includes(interval) ? interval : '15';
+    $('readDays').value = data.settings.read_days || '1';
+    $('alertDays').value = data.settings.alert_days || '3';
+    $('appliedDays').value = data.settings.applied_days || '3';
     renderAutoState();
   } catch (e) {}
 }
@@ -699,6 +765,26 @@ async function patchSettings(patch, message) {
     if (message) toast(message);
   } catch (err) {
     toast(err.message || '设置保存失败');
+  }
+}
+
+async function saveThresholds() {
+  const payload = {
+    read_days: $('readDays').value.trim(),
+    alert_days: $('alertDays').value.trim(),
+    applied_days: $('appliedDays').value.trim(),
+  };
+  try {
+    const data = await postJSON('/api/settings', payload);
+    if (!data.ok) { toast(data.error || '阈值保存失败'); return; }
+    state.settings = data.settings;
+    $('readDays').value = data.settings.read_days;
+    $('alertDays').value = data.settings.alert_days;
+    $('appliedDays').value = data.settings.applied_days;
+    toast('跟进阈值已保存');
+    await loadTrack();
+  } catch (err) {
+    toast(err.message || '阈值保存失败');
   }
 }
 
@@ -783,6 +869,29 @@ function bindEvents() {
     const item = event.target.closest('[data-jd]');
     if (item) openJd(item.dataset.jd);
   });
+  ['jdCompany', 'jdCity', 'jdSalary'].forEach((id) => {
+    $(id).addEventListener('change', () => {
+      state.jdCompany = $('jdCompany').value;
+      state.jdCity = $('jdCity').value;
+      state.jdSalary = $('jdSalary').value;
+      state.jdKey = null;
+      state.jdActive = null;
+      loadJds();
+    });
+  });
+  $('jdFilterReset').addEventListener('click', () => {
+    state.jdQuery = '';
+    state.jdCompany = '';
+    state.jdCity = '';
+    state.jdSalary = '';
+    $('jdSearch').value = '';
+    $('jdCompany').value = '';
+    $('jdCity').value = '';
+    $('jdSalary').value = '';
+    state.jdKey = null;
+    state.jdActive = null;
+    loadJds();
+  });
 
   document.querySelectorAll('#trackTabs .tab').forEach((tab) => {
     tab.addEventListener('click', () => {
@@ -821,8 +930,21 @@ function bindEvents() {
   });
   $('trackBody').addEventListener('change', (event) => {
     const select = event.target.closest('[data-app-stage]');
-    if (select) updateStage(select);
+    if (select) { updateStage(select); return; }
+    const check = event.target.closest('.row-check');
+    if (!check) return;
+    if (check.checked) state.trackSelected.add(check.dataset.key);
+    else state.trackSelected.delete(check.dataset.key);
+    updateSelectionBar();
   });
+  $('trackSelectAll').addEventListener('change', (event) => {
+    state.trackSelected.clear();
+    if (event.target.checked) state.trackRows.forEach((row) => state.trackSelected.add(row.key));
+    renderTrackTable();
+  });
+  $('markFollowed').addEventListener('click', () => markSelected(true));
+  $('unmarkFollowed').addEventListener('click', () => markSelected(false));
+  $('saveThresholds').addEventListener('click', saveThresholds);
 
   $('syncQuick').addEventListener('click', () => sync(false));
   $('syncFull').addEventListener('click', () => sync(true));
@@ -870,6 +992,7 @@ function init() {
   const saved = (() => { try { return localStorage.getItem(VIEW_KEY); } catch (e) { return null; } })();
   const hash = location.hash.replace('#', '');
   switchView(TITLES[hash] ? hash : (TITLES[saved] ? saved : 'fetch'), false);
+  loadJdFacets();
   loadJds();
   loadTrack();
   checkStatus();

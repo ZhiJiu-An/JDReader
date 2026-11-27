@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import sqlite3
 import sys
 import tempfile
 import time
@@ -106,6 +108,129 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(len(items), 2)
         db.ack_notifications([item["id"] for item in items])
         self.assertEqual(db.pending_notifications(), [])
+
+
+class MigrationTest(unittest.TestCase):
+    """v4 旧库升级到 v5 的迁移与城市回填。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_home = os.environ.get("JDREADER_HOME")
+        os.environ["JDREADER_HOME"] = self._tmp.name
+        conn = sqlite3.connect(Path(self._tmp.name) / "jdreader.db")
+        conn.executescript("""
+CREATE TABLE conversations(
+    key TEXT PRIMARY KEY, name TEXT, company TEXT, title TEXT,
+    status TEXT, status_text TEXT, last_msg TEXT, time_text TEXT,
+    last_time TEXT, first_seen TEXT, last_seen TEXT, extras TEXT
+);
+CREATE TABLE jds(
+    job_id TEXT PRIMARY KEY, title TEXT, company TEXT, salary TEXT,
+    payload TEXT, fetched_at TEXT
+);
+""")
+        good = json.dumps({"city": "上海", "title": "前端"}, ensure_ascii=False)
+        conn.execute("INSERT INTO jds VALUES(?,?,?,?,?,?)",
+                     ("j1", "前端", "A 公司", "20-30K", good, "2026-11-01 10:00:00"))
+        conn.execute("INSERT INTO jds VALUES(?,?,?,?,?,?)",
+                     ("j2", "后端", "B 公司", "面议", "{坏 JSON", "2026-11-02 10:00:00"))
+        conn.execute("INSERT INTO jds VALUES(?,?,?,?,?,?)",
+                     ("j3", "测试", "C 公司", "10-20K", "{}", "2026-11-03 10:00:00"))
+        conn.execute("PRAGMA user_version = 4")
+        conn.commit()
+        conn.close()
+
+    def tearDown(self) -> None:
+        if self._old_home is None:
+            os.environ.pop("JDREADER_HOME", None)
+        else:
+            os.environ["JDREADER_HOME"] = self._old_home
+        self._tmp.cleanup()
+
+    def test_upgrades_to_v5_and_backfills_city(self) -> None:
+        conn = db.connect()
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            conv_cols = {row["name"] for row in conn.execute("PRAGMA table_info(conversations)")}
+            jd_cols = {row["name"] for row in conn.execute("PRAGMA table_info(jds)")}
+            self.assertIn("followed_up_at", conv_cols)
+            self.assertIn("city", jd_cols)
+            cities = {row["job_id"]: row["city"] for row in conn.execute("SELECT job_id, city FROM jds")}
+            self.assertEqual(cities["j1"], "上海")
+            self.assertIn(cities["j2"], (None, ""))  # 坏 JSON 跳过，保留空值
+            self.assertIn(cities["j3"], (None, ""))
+            indexes = {row["name"] for row in conn.execute("PRAGMA index_list(jds)")}
+            self.assertIn("idx_jds_city", indexes)
+        finally:
+            conn.close()
+        # 重复打开不报错，版本保持 5
+        conn = db.connect()
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+        finally:
+            conn.close()
+
+    def test_fresh_database_starts_at_v5(self) -> None:
+        fresh_home = Path(self._tmp.name) / "fresh"
+        fresh_home.mkdir()
+        os.environ["JDREADER_HOME"] = str(fresh_home)
+        conn = db.connect()
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+            jd_cols = {row["name"] for row in conn.execute("PRAGMA table_info(jds)")}
+            self.assertIn("city", jd_cols)
+        finally:
+            conn.close()
+            os.environ["JDREADER_HOME"] = self._tmp.name
+
+
+class JdLibraryTest(unittest.TestCase):
+    """薪资区间归类与多维筛选。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_home = os.environ.get("JDREADER_HOME")
+        os.environ["JDREADER_HOME"] = self._tmp.name
+        (Path(self._tmp.name) / "jdreader.db").touch()
+        db.save_jd({"job_id": "j1", "title": "前端工程师", "company": "A 公司",
+                    "salary": "20-30K", "city": "上海", "url": "https://x/1"})
+        db.save_jd({"job_id": "j2", "title": "后端工程师", "company": "B 公司",
+                    "salary": "10-20K", "city": "北京", "url": "https://x/2"})
+        db.save_jd({"job_id": "j3", "title": "测试工程师", "company": "A 公司",
+                    "salary": "30-50K", "city": "上海", "url": "https://x/3"})
+        db.save_jd({"job_id": "j4", "title": "产品经理", "company": "C 公司",
+                    "salary": "面议", "city": "上海", "url": "https://x/4"})
+
+    def tearDown(self) -> None:
+        if self._old_home is None:
+            os.environ.pop("JDREADER_HOME", None)
+        else:
+            os.environ["JDREADER_HOME"] = self._old_home
+        self._tmp.cleanup()
+
+    def test_salary_bucket(self) -> None:
+        self.assertEqual(db.salary_bucket("8-12K"), "lt10")
+        self.assertEqual(db.salary_bucket("10-20K"), "10to20")
+        self.assertEqual(db.salary_bucket("20-30K·14薪"), "20to30")
+        self.assertEqual(db.salary_bucket("30-50K"), "gte30")
+        self.assertEqual(db.salary_bucket("面议"), "negotiable")
+        self.assertEqual(db.salary_bucket(""), "negotiable")
+        self.assertEqual(db.salary_bucket("薪资优厚"), "negotiable")
+
+    def test_keyword_and_filters_stack(self) -> None:
+        ids = lambda items: [item["job_id"] for item in items]  # noqa: E731
+        self.assertEqual(len(db.list_jds("工程师")), 3)
+        self.assertEqual(ids(db.list_jds(company="A 公司")), ["j3", "j1"])
+        self.assertEqual(set(ids(db.list_jds(city="上海"))), {"j1", "j3", "j4"})
+        self.assertEqual(ids(db.list_jds(salary_bucket="20to30")), ["j1"])
+        combined = db.list_jds("工程师", company="A 公司", city="上海", salary_bucket="gte30")
+        self.assertEqual(ids(combined), ["j3"])
+        self.assertEqual(db.list_jds(company="A 公司", salary_bucket="negotiable"), [])
+
+    def test_facets_exclude_empty_and_sort_by_frequency(self) -> None:
+        facets = db.jd_facets()
+        self.assertEqual(facets["companies"], ["A 公司", "B 公司", "C 公司"])
+        self.assertEqual(facets["cities"], ["上海", "北京"])
 
 
 if __name__ == "__main__":
